@@ -90,6 +90,9 @@ cargo run --example 05_sensor_state_cleanup_bsc
 
 # 6. Sliding-window temporal trajectory classification
 cargo run --example 06_sliding_window_sensor_cleanup
+
+# 7. Dual-cleanup alert gate (regime + trajectory agreement)
+cargo run --example 07_dual_cleanup_alert_gate
 ```
 
 ---
