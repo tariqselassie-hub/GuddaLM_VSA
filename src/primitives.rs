@@ -286,4 +286,23 @@ mod tests {
         let empty: Vec<HDVector> = Vec::new();
         bundle_sequence(&empty);
     }
+
+    #[test]
+    fn test_encode_set_and_positional_binary_fhrr() {
+        use crate::hdc::fhrr::FHRRVector;
+        use crate::hdc::vector::BinaryHDVector;
+
+        let k_bin = BinaryHDVector::random(256);
+        let v_bin = BinaryHDVector::random(256);
+        let set_bin = encode_set(&[(k_bin.clone(), v_bin.clone())]);
+        assert_eq!(decode_set(&set_bin, &k_bin), v_bin);
+
+        let k_fhrr = FHRRVector::random(256);
+        let v_fhrr = FHRRVector::random(256);
+        let set_fhrr = encode_set(&[(k_fhrr.clone(), v_fhrr.clone())]);
+        assert!(decode_set(&set_fhrr, &k_fhrr).cosine_similarity(&v_fhrr) > 0.999);
+
+        let pos_fhrr = encode_positional_sequence(&[v_fhrr.clone()]);
+        assert!(pos_fhrr.cosine_similarity(&v_fhrr) > 0.999);
+    }
 }

@@ -386,6 +386,12 @@ impl HDVector {
     #[inline(always)]
     pub fn cosine_similarity(&self, other: &HDVector) -> f64 {
         assert_eq!(self.dim, other.dim);
+        if self.dim == 0 {
+            return 0.0;
+        }
+        if self.is_binary && other.is_binary {
+            return bipolar_cosine_similarity(self, other);
+        }
         cosine_similarity_slice(&self.data, &other.data)
     }
     /// Sub-sample this vector to a lower dimension by truncation.
@@ -420,6 +426,9 @@ impl HDVector {
 
     pub fn hamming_similarity(&self, other: &HDVector) -> f64 {
         assert_eq!(self.dim, other.dim);
+        if self.dim == 0 {
+            return 0.0;
+        }
         let a_bin = self.binarize();
         let b_bin = other.binarize();
         let matches: usize = a_bin
@@ -530,8 +539,11 @@ pub fn cosine_similarity_slice(a: &[f64], b: &[f64]) -> f64 {
 #[inline(always)]
 pub fn bipolar_cosine_similarity_slice(a: &[f64], b: &[f64]) -> f64 {
     assert_eq!(a.len(), b.len());
+    if a.is_empty() {
+        return 0.0;
+    }
     let dim = a.len() as f64;
-    let dot = a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let dot = dot_product_slice(a, b);
     (dot / dim).clamp(-1.0, 1.0)
 }
 
@@ -542,13 +554,11 @@ pub fn bipolar_cosine_similarity_slice(a: &[f64], b: &[f64]) -> f64 {
 #[inline(always)]
 pub fn bipolar_cosine_similarity(a: &HDVector, b: &HDVector) -> f64 {
     assert_eq!(a.dim(), b.dim());
+    if a.dim() == 0 {
+        return 0.0;
+    }
     let dim = a.dim() as f64;
-    let dot = a
-        .data()
-        .iter()
-        .zip(b.data().iter())
-        .map(|(x, y)| x * y)
-        .sum::<f64>();
+    let dot = dot_product_slice(a.data(), b.data());
     (dot / dim).clamp(-1.0, 1.0)
 }
 
@@ -889,38 +899,28 @@ impl BinaryHDVector {
     #[inline(always)]
     pub fn hamming_similarity(&self, other: &BinaryHDVector) -> f64 {
         assert_eq!(self.dim, other.dim);
-        if let (Some(a64), Some(b64)) = (self.as_array64(), other.as_array64()) {
-            let sim = crate::hdc::quantize::wordwise_xnor_similarity_array64(a64, b64);
-            return (sim + 1.0) / 2.0;
+        if self.dim == 0 {
+            return 0.0;
         }
-        let diff_bits: u64 = self
-            .words
-            .iter()
-            .zip(other.words.iter())
-            .map(|(a, b)| (a ^ b).count_ones() as u64)
-            .sum();
-        1.0 - (diff_bits as f64 / self.dim as f64)
+        (self.bipolar_similarity(other) + 1.0) * 0.5
     }
 
     /// Bipolar similarity via XNOR + popcount on full words.
     /// Range [-1, 1] where 1 = identical, -1 = completely opposite.
     ///
     /// Automatically uses the fixed-size `[u64; 64]` SIMD fast path
-    /// when both vectors have dim == 4096.
+    /// when both vectors have dim == 4096, and AVX2 wordwise XNOR for
+    /// general dimensions.
     #[inline(always)]
     pub fn bipolar_similarity(&self, other: &BinaryHDVector) -> f64 {
         assert_eq!(self.dim, other.dim);
+        if self.dim == 0 {
+            return 0.0;
+        }
         if let (Some(a64), Some(b64)) = (self.as_array64(), other.as_array64()) {
             return crate::hdc::quantize::wordwise_xnor_similarity_array64(a64, b64);
         }
-        let diff_bits: u64 = self
-            .words
-            .iter()
-            .zip(other.words.iter())
-            .map(|(a, b)| (a ^ b).count_ones() as u64)
-            .sum();
-        let same_bits = self.dim as u64 - diff_bits;
-        (same_bits as f64 - diff_bits as f64) / self.dim as f64
+        crate::hdc::quantize::wordwise_xnor_similarity(&self.words, &other.words, self.dim)
     }
 }
 
@@ -1029,5 +1029,16 @@ mod tests {
         let b = HDVector::random(10_000);
         let recovered = a.bind(&b).unbind(&b);
         assert!(a.cosine_similarity(&recovered) > 0.65);
+    }
+
+    #[test]
+    fn test_zero_dim_similarities() {
+        let z_hd = HDVector::zeros(0);
+        assert_eq!(z_hd.cosine_similarity(&z_hd), 0.0);
+        assert_eq!(z_hd.hamming_similarity(&z_hd), 0.0);
+
+        let z_bin = BinaryHDVector::zeros(0);
+        assert_eq!(z_bin.bipolar_similarity(&z_bin), 0.0);
+        assert_eq!(z_bin.hamming_similarity(&z_bin), 0.0);
     }
 }

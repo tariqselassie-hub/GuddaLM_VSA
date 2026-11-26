@@ -12,7 +12,10 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
-use crate::hdc::quantize::pack_bits;
+use crate::hdc::quantize::{
+    pack_bits, pack_bits_array64, wordwise_xnor_similarity, wordwise_xnor_similarity_array64,
+    PackedArray64,
+};
 use crate::hdc::vector::HDVector;
 use serde::{Deserialize, Serialize};
 
@@ -147,6 +150,55 @@ impl Codebook {
             engine,
             packed,
         }
+    }
+
+    /// Find `(best_index, best_similarity)` for `query` in this codebook.
+    ///
+    /// When `use_packed` is true and `query.is_binary()`, packs `query` once
+    /// and uses SIMD XNOR-popcount across all packed signatures.
+    ///
+    /// # Panics
+    /// Panics if `self.weights` is empty.
+    pub fn best_match(&self, query: &HDVector, use_packed: bool) -> (usize, f64) {
+        assert!(!self.weights.is_empty(), "Codebook::best_match called on empty codebook");
+        let mut best_idx = 0;
+        let mut best_sim = f64::NEG_INFINITY;
+
+        if use_packed && query.is_binary() && !self.packed.is_empty() {
+            if self.dim == 4096 && query.dim() == 4096 {
+                let query_arr = pack_bits_array64(query);
+                for (i, packed) in self.packed.iter().enumerate() {
+                    let sig: &PackedArray64 = packed
+                        .as_slice()
+                        .try_into()
+                        .expect("packed signature must be 64 words");
+                    let sim = wordwise_xnor_similarity_array64(&query_arr, sig);
+                    if sim > best_sim {
+                        best_sim = sim;
+                        best_idx = i;
+                    }
+                }
+            } else {
+                let query_bits = pack_bits(query);
+                for (i, packed) in self.packed.iter().enumerate() {
+                    let sim = wordwise_xnor_similarity(&query_bits, packed, self.dim);
+                    if sim > best_sim {
+                        best_sim = sim;
+                        best_idx = i;
+                    }
+                }
+            }
+        } else {
+            for (i, w) in self.weights.iter().enumerate() {
+                let sim = HDVector::cosine_similarity(query, w);
+                if sim > best_sim {
+                    best_sim = sim;
+                    best_idx = i;
+                }
+            }
+        }
+
+        (best_idx, best_sim)
     }
 }
 

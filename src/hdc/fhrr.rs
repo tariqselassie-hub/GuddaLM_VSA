@@ -228,6 +228,9 @@ impl FHRRVector {
     /// Permute (cyclic shift) the phases by `shift` positions.
     /// Used for discrete positional encoding.
     pub fn permute(&self, shift: usize) -> FHRRVector {
+        if self.dim == 0 {
+            return self.clone();
+        }
         let shift = shift % self.dim;
         // phases[i] = self.phases[(i + shift) % dim], i.e. a left rotation.
         let phases = [&self.phases[shift..], &self.phases[..shift]].concat();
@@ -417,5 +420,12 @@ mod tests {
             sim > 0.99,
             "bundle of one should approx equal itself (sim={sim})"
         );
+    }
+
+    #[test]
+    fn test_fhrr_permute_zero_dim() {
+        let v = FHRRVector::zeros(0);
+        let p = v.permute(5);
+        assert_eq!(p.dim(), 0);
     }
 }

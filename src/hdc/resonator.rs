@@ -31,7 +31,7 @@
 /// - Frady et al., "Resonator Networks, 1: An Efficient Solution for
 ///   Factoring High-Dimensional, Distributed Representations of Data
 ///   Structures" (Neural Computation, 2020).
-use crate::hdc::quantize::packed_similarity;
+use crate::hdc::stream::BundleAccumulator;
 use crate::hdc::vector::HDVector;
 use crate::vsa::Codebook;
 
@@ -198,11 +198,11 @@ fn resonator_search_inner(
         estimates.push(as_codebooks[0].weights[idx].clone());
     } else {
         for cb in as_codebooks {
-            let mut sup = HDVector::zeros(dim);
+            let mut acc = BundleAccumulator::new(dim);
             for w in &cb.weights {
-                sup = sup.bundle(w);
+                acc.add(w);
             }
-            estimates.push(sup.binarize());
+            estimates.push(acc.binarize());
             prev_indices.push(usize::MAX);
         }
     }
@@ -270,29 +270,7 @@ fn resonator_search_inner(
 /// Uses packed bitwise similarity (XNOR-popcount) for efficiency.
 /// Falls back to cosine similarity if packing is unavailable.
 fn best_match(query: &HDVector, codebook: &Codebook) -> usize {
-    let mut best_idx = 0;
-    let mut best_sim = f64::NEG_INFINITY;
-
-    // Use packed similarity when available
-    if query.is_binary() && !codebook.packed.is_empty() {
-        for (i, packed) in codebook.packed.iter().enumerate() {
-            let sim = packed_similarity(query, packed);
-            if sim > best_sim {
-                best_sim = sim;
-                best_idx = i;
-            }
-        }
-    } else {
-        for (i, w) in codebook.weights.iter().enumerate() {
-            let sim = query.cosine_similarity(w);
-            if sim > best_sim {
-                best_sim = sim;
-                best_idx = i;
-            }
-        }
-    }
-
-    best_idx
+    codebook.best_match(query, true).0
 }
 
 #[cfg(test)]

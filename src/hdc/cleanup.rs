@@ -33,6 +33,7 @@ use crate::hdc::fhrr::FHRRVector;
 use crate::hdc::quantize::{wordwise_xnor_similarity_array64, PackedArray64};
 use crate::hdc::vector::{BinaryHDVector, HDVector};
 use crate::vsa::Codebook;
+use rayon::prelude::*;
 
 /// Result of a cleanup memory lookup.
 #[derive(Debug, Clone)]
@@ -76,21 +77,15 @@ impl CleanupMemory {
     ///
     /// Uses packed XNOR-popcount similarity when the codebook supports it,
     /// otherwise falls back to cosine similarity.
+    ///
+    /// # Panics
+    /// Panics if the codebook is empty. Check [`CleanupMemory::is_empty`] first.
     pub fn cleanup(&self, query: &HDVector) -> CleanupResult {
-        let best = if self.use_packed && query.is_binary() {
-            // Fast path: bit-packed similarity
-            let packed = &self.codebook.packed;
-            crate::search::best_by(packed.len(), |i| {
-                crate::hdc::quantize::packed_similarity(query, &packed[i])
-            })
-        } else {
-            // General path: cosine similarity
-            let weights = &self.codebook.weights;
-            crate::search::best_by(weights.len(), |i| {
-                HDVector::cosine_similarity(query, &weights[i])
-            })
-        };
-        let (best_idx, best_sim) = best.unwrap_or((0, f64::NEG_INFINITY));
+        assert!(
+            !self.codebook.weights.is_empty(),
+            "CleanupMemory::cleanup called on empty codebook (vocab_size = 0)"
+        );
+        let (best_idx, best_sim) = self.codebook.best_match(query, self.use_packed);
 
         CleanupResult {
             index: best_idx,
@@ -101,10 +96,13 @@ impl CleanupMemory {
 
     /// Clean up multiple queries in a single call.
     ///
-    /// More efficient than repeated `cleanup` calls when the codebook
-    /// supports batched packed similarity.
+    /// Uses rayon parallelism for batches of 16 or more queries.
     pub fn batch_cleanup(&self, queries: &[HDVector]) -> Vec<CleanupResult> {
-        queries.iter().map(|q| self.cleanup(q)).collect()
+        if queries.len() >= 16 {
+            queries.par_iter().map(|q| self.cleanup(q)).collect()
+        } else {
+            queries.iter().map(|q| self.cleanup(q)).collect()
+        }
     }
 
     /// Batch cleanup using packed-only similarity for D=4096.

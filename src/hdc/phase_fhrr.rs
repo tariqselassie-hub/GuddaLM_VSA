@@ -103,16 +103,23 @@ impl CartesianFhrrVector {
 
     pub fn permute(&self, shift: isize) -> Self {
         let len = self.re.len();
+        if len == 0 {
+            return self.clone();
+        }
         let shift_offset = ((shift % len as isize) + len as isize) as usize % len;
         if shift_offset == 0 {
             return self.clone();
         }
         // Right rotation by shift_offset
-        let re_part1 = self.re.slice(ndarray::s![len - shift_offset..]).to_owned();
-        let re_part2 = self.re.slice(ndarray::s![..len - shift_offset]).to_owned();
-        let im_part1 = self.im.slice(ndarray::s![len - shift_offset..]).to_owned();
-        let im_part2 = self.im.slice(ndarray::s![..len - shift_offset]).to_owned();
-        Self::new(re_part1 + re_part2, im_part1 + im_part2)
+        let (re_left, re_right) = self.re.view().split_at(ndarray::Axis(0), len - shift_offset);
+        let (im_left, im_right) = self.im.view().split_at(ndarray::Axis(0), len - shift_offset);
+        let mut re = Array1::zeros(self.re.raw_dim());
+        let mut im = Array1::zeros(self.im.raw_dim());
+        re.slice_mut(ndarray::s![..shift_offset]).assign(&re_right);
+        re.slice_mut(ndarray::s![shift_offset..]).assign(&re_left);
+        im.slice_mut(ndarray::s![..shift_offset]).assign(&im_right);
+        im.slice_mut(ndarray::s![shift_offset..]).assign(&im_left);
+        Self::new(re, im)
     }
 }
 
@@ -182,6 +189,9 @@ impl PhaseFhrrVector {
 
     pub fn permute(&self, shift: isize) -> Self {
         let len = self.phases.len();
+        if len == 0 {
+            return self.clone();
+        }
         let mut permuted = Array1::zeros(self.phases.raw_dim());
         let shift_offset = ((shift % len as isize) + len as isize) as usize % len;
         if shift_offset == 0 {
@@ -218,4 +228,24 @@ pub fn phase_to_cartesian(v: &PhaseFhrrVector) -> CartesianFhrrVector {
     let re = v.phases.mapv(|p| p.cos());
     let im = v.phases.mapv(|p| p.sin());
     CartesianFhrrVector::new(re, im)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cartesian_permute_non_half_and_empty() {
+        let empty = CartesianFhrrVector::zero(0);
+        assert_eq!(empty.permute(3).dim(), 0);
+
+        let v = CartesianFhrrVector::random_unit(5, 42);
+        let p1 = v.permute(1);
+        assert_eq!(p1.dim(), 5);
+        assert!((p1.re[1] - v.re[0]).abs() < 1e-6);
+        assert!((p1.re[0] - v.re[4]).abs() < 1e-6);
+
+        let back = p1.permute(-1);
+        assert!(v.similarity(&back) > 0.9999);
+    }
 }

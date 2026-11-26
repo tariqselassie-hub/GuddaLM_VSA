@@ -22,11 +22,14 @@ pub fn bundle_vectors(vectors: &[HDVector]) -> HDVector {
         return HDVector::zeros(0);
     }
     let dim = vectors[0].dim();
-    let mut summed = HDVector::zeros(dim);
+    let mut data = vec![0.0; dim];
     for v in vectors {
-        summed = summed.bundle(v);
+        assert_eq!(v.dim(), dim);
+        for (d, val) in data.iter_mut().zip(v.data().iter()) {
+            *d += val;
+        }
     }
-    summed.binarize()
+    HDVector::from_slice(&data).binarize()
 }
 
 /// Weighted MAP bundling: each vector contributes proportionally to its weight.
