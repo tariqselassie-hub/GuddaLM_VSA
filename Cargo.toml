@@ -38,3 +38,7 @@ path = "src/bin/guddalm_bench.rs"
 [[bench]]
 name = "core_ops"
 harness = false
+
+[[bench]]
+name = "vsa_architectures"
+harness = false
