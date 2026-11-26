@@ -37,8 +37,10 @@
 /// - **Interpretable** — similarity threshold controls sparsity directly
 use crate::hdc::bundle::selective_bundle;
 use crate::hdc::sdm::sdm_snr_threshold_bipolar;
+use crate::hdc::stream::BundleAccumulator;
 use crate::hdc::vector::HDVector;
 use crate::vsa::VsaEngine;
+use rayon::prelude::*;
 
 /// Multi-head attention configuration.
 pub struct MultiHeadAttention {
@@ -98,34 +100,36 @@ impl MultiHeadAttention {
     ///
     /// ## Returns
     /// A single HDVector representing the multi-head attention output.
-    pub fn forward(&self, query: &HDVector, keys: &[HDVector], values: &[HDVector]) -> HDVector {
-        assert_eq!(
-            keys.len(),
-            values.len(),
-            "keys and values must have same length"
-        );
-        let mut output = HDVector::zeros(self.dim);
+    pub fn forward(
+        &self,
+        query: &HDVector,
+        keys: &[HDVector],
+        values: &[HDVector],
+    ) -> HDVector {
+        assert_eq!(keys.len(), values.len(), "keys and values must have same length");
+        // VsaEngine::permute is a coordinate bijection, so cosine similarity is invariant
+        // under identical permutation of query and key. Compute similarities once.
+        let sims: Vec<f64> = keys.iter().map(|k| query.cosine_similarity(k)).collect();
+        let mut output = BundleAccumulator::new(self.dim);
+        let mut head_buf = vec![0.0; self.dim];
 
         for head in 0..self.num_heads {
             let threshold = self.thresholds[head];
-            let step = head + 1; // each head gets a different shift
+            let step = head + 1;
+            head_buf.fill(0.0);
 
-            // Project query into head subspace
-            let q_proj = self.engine.permute(query, step);
+            for (&sim, v) in sims.iter().zip(values.iter()) {
+                if sim > threshold {
+                    let v_proj = self.engine.permute(v, step);
+                    for (d, val) in head_buf.iter_mut().zip(v_proj.data().iter()) {
+                        *d += sim * val;
+                    }
+                }
+            }
 
-            // Project keys and values (in bulk)
-            let k_proj: Vec<HDVector> = keys.iter().map(|k| self.engine.permute(k, step)).collect();
-            let v_proj: Vec<HDVector> = values
-                .iter()
-                .map(|v| self.engine.permute(v, step))
-                .collect();
-
-            // Selective bundle in head subspace
-            let head_out_proj = selective_bundle(&q_proj, &k_proj, &v_proj, threshold);
-
-            // Unpermute back to original space and accumulate
+            let head_out_proj = HDVector::from_slice(&head_buf).binarize();
             let head_out = self.engine.unpermute(&head_out_proj, step);
-            output = output.bundle(&head_out);
+            output.add(&head_out);
         }
 
         output.binarize()
@@ -133,22 +137,17 @@ impl MultiHeadAttention {
 
     /// Batched forward: process multiple queries against the same keys/values.
     ///
-    /// More efficient than repeated `forward` calls because key/value
-    /// projection is shared across all queries.
+    /// More efficient than repeated `forward` calls because value
+    /// projections are shared across all queries, similarities are computed
+    /// once per query-key pair, and queries run in parallel via `rayon`
+    /// for batches of 4 or more.
     pub fn forward_batch(
         &self,
         queries: &[HDVector],
         keys: &[HDVector],
         values: &[HDVector],
     ) -> Vec<HDVector> {
-        // Pre-project keys and values for each head (shared across queries)
-        let k_proj_per_head: Vec<Vec<HDVector>> = (0..self.num_heads)
-            .map(|head| {
-                let step = head + 1;
-                keys.iter().map(|k| self.engine.permute(k, step)).collect()
-            })
-            .collect();
-
+        assert_eq!(keys.len(), values.len(), "keys and values must have same length");
         let v_proj_per_head: Vec<Vec<HDVector>> = (0..self.num_heads)
             .map(|head| {
                 let step = head + 1;
@@ -159,25 +158,33 @@ impl MultiHeadAttention {
             })
             .collect();
 
-        queries
-            .iter()
-            .map(|query| {
-                let mut output = HDVector::zeros(self.dim);
-                for head in 0..self.num_heads {
-                    let step = head + 1;
-                    let q_proj = self.engine.permute(query, step);
-                    let head_out_proj = selective_bundle(
-                        &q_proj,
-                        &k_proj_per_head[head],
-                        &v_proj_per_head[head],
-                        self.thresholds[head],
-                    );
-                    let head_out = self.engine.unpermute(&head_out_proj, step);
-                    output = output.bundle(&head_out);
+        let process_query = |query: &HDVector| {
+            let sims: Vec<f64> = keys.iter().map(|k| query.cosine_similarity(k)).collect();
+            let mut output = BundleAccumulator::new(self.dim);
+            let mut head_buf = vec![0.0; self.dim];
+            for head in 0..self.num_heads {
+                let threshold = self.thresholds[head];
+                let step = head + 1;
+                head_buf.fill(0.0);
+                for (&sim, v_proj) in sims.iter().zip(v_proj_per_head[head].iter()) {
+                    if sim > threshold {
+                        for (d, val) in head_buf.iter_mut().zip(v_proj.data().iter()) {
+                            *d += sim * val;
+                        }
+                    }
                 }
-                output.binarize()
-            })
-            .collect()
+                let head_out_proj = HDVector::from_slice(&head_buf).binarize();
+                let head_out = self.engine.unpermute(&head_out_proj, step);
+                output.add(&head_out);
+            }
+            output.binarize()
+        };
+
+        if queries.len() >= 4 {
+            queries.par_iter().map(process_query).collect()
+        } else {
+            queries.iter().map(process_query).collect()
+        }
     }
 }
 

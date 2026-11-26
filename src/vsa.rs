@@ -12,6 +12,7 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
+use rayon::prelude::*;
 use crate::hdc::quantize::{
     pack_bits, pack_bits_array64, wordwise_xnor_similarity, wordwise_xnor_similarity_array64,
     PackedArray64,
@@ -58,20 +59,28 @@ impl VsaEngine {
         }
     }
 
+    fn apply_perm(src: &[f64], dst: &mut [f64], map: &[usize]) {
+        for (i, &target) in map.iter().enumerate() {
+            dst[target] = src[i];
+        }
+    }
+
     // ➡️ HIGH-ENTROPY FORWARD SHUFFLE (Used in train_rust.rs)
     pub fn permute(&self, v: &HDVector, steps: usize) -> HDVector {
         assert_eq!(self.dim, v.dim());
         if steps == 0 {
             return v.clone();
         }
-        let mut current = v.data().to_vec();
         let mut next = vec![0.0; self.dim];
-
-        for _ in 0..steps {
-            for i in 0..self.dim {
-                next[self.perm_forward[i]] = current[i];
-            }
-            current.copy_from_slice(&next);
+        Self::apply_perm(v.data(), &mut next, &self.perm_forward);
+        if steps == 1 {
+            return HDVector::from_slice_with_binary(&next, v.is_binary());
+        }
+        let mut current = next;
+        let mut scratch = vec![0.0; self.dim];
+        for _ in 1..steps {
+            Self::apply_perm(&current, &mut scratch, &self.perm_forward);
+            std::mem::swap(&mut current, &mut scratch);
         }
         HDVector::from_slice_with_binary(&current, v.is_binary())
     }
@@ -85,9 +94,7 @@ impl VsaEngine {
         }
         let mut scratch = vec![0.0; self.dim];
         for _ in 0..steps {
-            for i in 0..self.dim {
-                scratch[self.perm_forward[i]] = data[i];
-            }
+            Self::apply_perm(data, &mut scratch, &self.perm_forward);
             data.copy_from_slice(&scratch);
         }
     }
@@ -98,14 +105,16 @@ impl VsaEngine {
         if steps == 0 {
             return v.clone();
         }
-        let mut current = v.data().to_vec();
         let mut next = vec![0.0; self.dim];
-
-        for _ in 0..steps {
-            for i in 0..self.dim {
-                next[self.perm_inverse[i]] = current[i];
-            }
-            current.copy_from_slice(&next);
+        Self::apply_perm(v.data(), &mut next, &self.perm_inverse);
+        if steps == 1 {
+            return HDVector::from_slice_with_binary(&next, v.is_binary());
+        }
+        let mut current = next;
+        let mut scratch = vec![0.0; self.dim];
+        for _ in 1..steps {
+            Self::apply_perm(&current, &mut scratch, &self.perm_inverse);
+            std::mem::swap(&mut current, &mut scratch);
         }
         HDVector::from_slice_with_binary(&current, v.is_binary())
     }
@@ -164,9 +173,28 @@ impl Codebook {
         let mut best_idx = 0;
         let mut best_sim = f64::NEG_INFINITY;
 
+        const PARALLEL_THRESHOLD: usize = 256;
+        let max_by_sim = |(i1, s1): (usize, f64), (i2, s2): (usize, f64)| {
+            if s1 >= s2 { (i1, s1) } else { (i2, s2) }
+        };
+
         if use_packed && query.is_binary() && !self.packed.is_empty() {
             if self.dim == 4096 && query.dim() == 4096 {
                 let query_arr = pack_bits_array64(query);
+                if self.packed.len() >= PARALLEL_THRESHOLD {
+                    return self
+                        .packed
+                        .par_iter()
+                        .enumerate()
+                        .map(|(i, packed)| {
+                            let sig: &PackedArray64 = packed
+                                .as_slice()
+                                .try_into()
+                                .expect("packed signature must be 64 words");
+                            (i, wordwise_xnor_similarity_array64(&query_arr, sig))
+                        })
+                        .reduce(|| (0, f64::NEG_INFINITY), max_by_sim);
+                }
                 for (i, packed) in self.packed.iter().enumerate() {
                     let sig: &PackedArray64 = packed
                         .as_slice()
@@ -180,6 +208,16 @@ impl Codebook {
                 }
             } else {
                 let query_bits = pack_bits(query);
+                if self.packed.len() >= PARALLEL_THRESHOLD {
+                    return self
+                        .packed
+                        .par_iter()
+                        .enumerate()
+                        .map(|(i, packed)| {
+                            (i, wordwise_xnor_similarity(&query_bits, packed, self.dim))
+                        })
+                        .reduce(|| (0, f64::NEG_INFINITY), max_by_sim);
+                }
                 for (i, packed) in self.packed.iter().enumerate() {
                     let sim = wordwise_xnor_similarity(&query_bits, packed, self.dim);
                     if sim > best_sim {
@@ -188,6 +226,13 @@ impl Codebook {
                     }
                 }
             }
+        } else if self.weights.len() >= PARALLEL_THRESHOLD {
+            return self
+                .weights
+                .par_iter()
+                .enumerate()
+                .map(|(i, w)| (i, HDVector::cosine_similarity(query, w)))
+                .reduce(|| (0, f64::NEG_INFINITY), max_by_sim);
         } else {
             for (i, w) in self.weights.iter().enumerate() {
                 let sim = HDVector::cosine_similarity(query, w);

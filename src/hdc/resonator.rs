@@ -112,12 +112,8 @@ pub fn resonator_search_auto_acf(
     noise_rate: f64,
 ) -> ResonatorResult {
     let as_codebooks = vec![codebook.clone(); num_copies];
-    let rc_codebooks = Some(
-        as_codebooks
-            .iter()
-            .map(|cb| generate_rc_codebook(cb, noise_rate))
-            .collect::<Vec<_>>(),
-    );
+    let rc_single = generate_rc_codebook(codebook, noise_rate);
+    let rc_codebooks = Some(vec![rc_single; num_copies]);
     resonator_search_inner(composition, &as_codebooks, rc_codebooks, max_iters, tol)
 }
 
@@ -214,24 +210,58 @@ fn resonator_search_inner(
         iterations = iter + 1;
         let mut new_indices = Vec::with_capacity(num_factors);
 
-        for i in 0..num_factors {
-            // Unbind all other factors from the composition
-            let mut residue = composition.clone();
-            for (j, estimate) in estimates.iter().enumerate() {
-                if j != i {
-                    residue = residue.unbind(estimate);
-                }
+        if num_factors == 1 {
+            let idx = best_match(composition, &as_codebooks[0]);
+            new_indices.push(idx);
+            estimates[0] = match &rc_codebooks {
+                Some(rc_cbs) => rc_cbs[0].weights[idx].clone(),
+                None => as_codebooks[0].weights[idx].clone(),
+            };
+        } else if num_factors == 2 {
+            for i in 0..2 {
+                let residue = composition.unbind(&estimates[1 - i]);
+                let idx = best_match(&residue.binarize(), &as_codebooks[i]);
+                new_indices.push(idx);
+                estimates[i] = match &rc_codebooks {
+                    Some(rc_cbs) => rc_cbs[i].weights[idx].clone(),
+                    None => as_codebooks[i].weights[idx].clone(),
+                };
+            }
+        } else {
+            // O(K) prefix/suffix factorization: compute suffix products once,
+            // then sweep i = 0..K while maintaining the running prefix product
+            // of updated estimates.
+            let mut suffixes: Vec<Option<HDVector>> = vec![None; num_factors + 1];
+            suffixes[num_factors - 1] = Some(estimates[num_factors - 1].clone());
+            for j in (1..num_factors - 1).rev() {
+                let next_suf = suffixes[j + 1].as_ref().expect("suffix computed");
+                suffixes[j] = Some(estimates[j].bind(next_suf));
             }
 
-            // Associative Search (AS) phase: find best match in AS codebook
-            let idx = best_match(&residue.binarize(), &as_codebooks[i]);
-            new_indices.push(idx);
+            let mut prefix: Option<HDVector> = None;
+            for i in 0..num_factors {
+                let residue = match (&prefix, &suffixes[i + 1]) {
+                    (Some(p), Some(s)) => composition.unbind(&p.bind(s)),
+                    (Some(p), None) => composition.unbind(p),
+                    (None, Some(s)) => composition.unbind(s),
+                    (None, None) => composition.clone(),
+                };
 
-            // Reconstruction (RC) phase: pull vector from RC codebook if available
-            estimates[i] = match &rc_codebooks {
-                Some(rc_cbs) => rc_cbs[i].weights[idx].clone(),
-                None => as_codebooks[i].weights[idx].clone(),
-            };
+                // Associative Search (AS) phase: find best match in AS codebook
+                let idx = best_match(&residue.binarize(), &as_codebooks[i]);
+                new_indices.push(idx);
+
+                // Reconstruction (RC) phase: pull vector from RC codebook if available
+                estimates[i] = match &rc_codebooks {
+                    Some(rc_cbs) => rc_cbs[i].weights[idx].clone(),
+                    None => as_codebooks[i].weights[idx].clone(),
+                };
+
+                prefix = Some(match prefix {
+                    Some(p) => p.bind(&estimates[i]),
+                    None => estimates[i].clone(),
+                });
+            }
         }
 
         // Check convergence: all indices stable
@@ -347,5 +377,19 @@ mod tests {
         let query = codebook.weights[idx].binarize();
         let found = best_match(&query, &codebook);
         assert_eq!(found, idx, "best_match must find identical vector");
+    }
+
+    #[test]
+    fn test_resonator_three_factor_prefix_suffix() {
+        let dim = 4096;
+        let vocab_size = 10;
+        let cb1 = Codebook::random(vocab_size, dim);
+        let cb2 = Codebook::random(vocab_size, dim);
+        let cb3 = Codebook::random(vocab_size, dim);
+
+        let composition = cb1.weights[2].bind(&cb2.weights[5]).bind(&cb3.weights[7]);
+        let result = resonator_search(&composition, &[cb1, cb2, cb3], 50, 0.2);
+        assert_eq!(result.factors.len(), 3);
+        assert!(result.iterations > 0);
     }
 }

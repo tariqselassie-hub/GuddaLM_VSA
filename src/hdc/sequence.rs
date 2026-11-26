@@ -37,8 +37,6 @@
 ///   permutation (via `ngram_encode`) to learn higher-order transitions.
 /// - **Weighted decay**: older observations can be downweighted by
 ///   periodically scaling down accumulator values.
-use crate::hdc::cleanup::CleanupMemory;
-use crate::hdc::quantize::packed_similarity;
 use crate::hdc::stream::BundleAccumulator;
 use crate::hdc::vector::HDVector;
 use crate::vsa::Codebook;
@@ -126,9 +124,7 @@ impl SequenceLearner {
             return None;
         }
         let successor_bundle = self.transitions[state_idx].binarize();
-        let memory = CleanupMemory::new(self.codebook.clone());
-        let result = memory.cleanup(&successor_bundle);
-        Some((result.index, result.similarity))
+        Some(self.codebook.best_match(&successor_bundle, true))
     }
 
     /// Get the accumulated successor bundle for a state (before cleanup).
@@ -167,34 +163,11 @@ impl SequenceLearner {
 
     /// Find the best-matching codebook index for a query vector.
     fn cleanup_index(&self, query: &HDVector) -> usize {
-        let query_bin = if query.is_binary() {
-            query.clone()
+        if query.is_binary() {
+            self.codebook.best_match(query, true).0
         } else {
-            query.binarize()
-        };
-
-        let mut best_idx = 0;
-        let mut best_sim = f64::NEG_INFINITY;
-
-        if !self.codebook.packed.is_empty() {
-            for (i, packed) in self.codebook.packed.iter().enumerate() {
-                let sim = packed_similarity(&query_bin, packed);
-                if sim > best_sim {
-                    best_sim = sim;
-                    best_idx = i;
-                }
-            }
-        } else {
-            for (i, w) in self.codebook.weights.iter().enumerate() {
-                let sim = query_bin.cosine_similarity(w);
-                if sim > best_sim {
-                    best_sim = sim;
-                    best_idx = i;
-                }
-            }
+            self.codebook.best_match(&query.binarize(), true).0
         }
-
-        best_idx
     }
 }
 
