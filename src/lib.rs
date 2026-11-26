@@ -51,7 +51,9 @@ pub use hdc::autograd::{
     soft_cleanup, GradHDVector, SGDOptimizer,
 };
 pub use hdc::bundle::{selective_bundle, weighted_bundle};
-pub use hdc::cleanup::{BinaryCleanupMemory, CleanupMemory, FhrrCleanupMemory};
+pub use hdc::cleanup::{
+    BinaryCleanupMemory, CleanupMemory, FhrrCleanupMemory, LabeledCleanupMemory,
+};
 pub use hdc::fhrr::FHRRVector;
 pub use hdc::ghrr::GHRRVector;
 pub use hdc::graph::{GhrrGraphEncoder, GraphEncoder};
@@ -63,9 +65,6 @@ pub use hdc::resonator::{
 };
 pub use hdc::rff::ContinuousSpaceEncoder;
 pub use hdc::sdm::{optimal_snr_hamming_radius, sdm_read_bipolar, sdm_snr_threshold_bipolar};
-pub use hdc::cleanup::{
-    BinaryCleanupMemory, CleanupMemory, FhrrCleanupMemory, LabeledCleanupMemory,
-};
 pub use hdc::sequence::SequenceLearner;
 pub use hdc::stream::HDStreamBuffer;
 #[cfg(feature = "candle")]

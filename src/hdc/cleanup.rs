@@ -32,7 +32,6 @@ use crate::hdc::fhrr::FHRRVector;
 /// binary, falling back to cosine similarity for real-valued vectors.
 use crate::hdc::quantize::{wordwise_xnor_similarity_array64, PackedArray64};
 use crate::hdc::vector::{BinaryHDVector, HDVector};
-use crate::hdc::fhrr::FHRRVector;
 use crate::hdc::vsa_trait::VsaVector;
 use crate::vsa::Codebook;
 use rayon::prelude::*;

@@ -23,7 +23,7 @@ use crate::map::{HDVector as MapVector, MapSetup};
 ///
 /// This enum lets generic setup code choose one of the three
 /// canonical VSA modes without hard-coding type-specific branches.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VsaMode {
     Map,
     Bsc,
@@ -41,7 +41,7 @@ impl VsaMode {
 }
 
 /// Common system-level options for any VSA representation.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VsaSystemOptions {
     pub mode: VsaMode,
     pub dim: usize,

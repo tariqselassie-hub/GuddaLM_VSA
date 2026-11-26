@@ -47,7 +47,7 @@ fn bench_bundle_for_type<V: DeterministicSymbol>(c: &mut Criterion, arch_name: &
     });
 }
 
-fn bench_item_cleanup_for_type<V: DeterministicSymbol>(c: &mut Criterion, arch_name: &str) {
+fn bench_item_cleanup_for_type<V: DeterministicSymbol + Sync>(c: &mut Criterion, arch_name: &str) {
     let items = build_items::<V>(DIM, CODEBOOK_SIZE);
     let mem = build_item_memory(&items);
     let query = items[CODEBOOK_SIZE / 2].clone();
