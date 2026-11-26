@@ -84,8 +84,9 @@ cargo run --example 03_sensor_level_encoding
 # 4. Text sequence and N-gram representation
 cargo run --example 04_sequence_and_text_ngrams
 
-# 5. Sensor telemetry regime classification and cleanup
+# 5. Sensor telemetry regime classification and cleanup (MAP & BSC)
 cargo run --example 05_sensor_state_cleanup
+cargo run --example 05_sensor_state_cleanup_bsc
 ```
 
 ---
