@@ -161,15 +161,12 @@ impl Codebook {
         }
     }
 
-    /// Find `(best_index, best_similarity)` for `query` in this codebook.
-    ///
-    /// When `use_packed` is true and `query.is_binary()`, packs `query` once
-    /// and uses SIMD XNOR-popcount across all packed signatures.
-    ///
-    /// # Panics
-    /// Panics if `self.weights` is empty.
-    pub fn best_match(&self, query: &HDVector, use_packed: bool) -> (usize, f64) {
-        assert!(!self.weights.is_empty(), "Codebook::best_match called on empty codebook");
+    /// Find `(best_index, best_similarity)` for `query` in this codebook,
+    /// returning `None` if the codebook is empty.
+    pub fn try_best_match(&self, query: &HDVector, use_packed: bool) -> Option<(usize, f64)> {
+        if self.weights.is_empty() {
+            return None;
+        }
         let mut best_idx = 0;
         let mut best_sim = f64::NEG_INFINITY;
 
@@ -182,18 +179,19 @@ impl Codebook {
             if self.dim == 4096 && query.dim() == 4096 {
                 let query_arr = pack_bits_array64(query);
                 if self.packed.len() >= PARALLEL_THRESHOLD {
-                    return self
-                        .packed
-                        .par_iter()
-                        .enumerate()
-                        .map(|(i, packed)| {
-                            let sig: &PackedArray64 = packed
-                                .as_slice()
-                                .try_into()
-                                .expect("packed signature must be 64 words");
-                            (i, wordwise_xnor_similarity_array64(&query_arr, sig))
-                        })
-                        .reduce(|| (0, f64::NEG_INFINITY), max_by_sim);
+                    return Some(
+                        self.packed
+                            .par_iter()
+                            .enumerate()
+                            .map(|(i, packed)| {
+                                let sig: &PackedArray64 = packed
+                                    .as_slice()
+                                    .try_into()
+                                    .expect("packed signature must be 64 words");
+                                (i, wordwise_xnor_similarity_array64(&query_arr, sig))
+                            })
+                            .reduce(|| (0, f64::NEG_INFINITY), max_by_sim),
+                    );
                 }
                 for (i, packed) in self.packed.iter().enumerate() {
                     let sig: &PackedArray64 = packed
@@ -209,14 +207,15 @@ impl Codebook {
             } else {
                 let query_bits = pack_bits(query);
                 if self.packed.len() >= PARALLEL_THRESHOLD {
-                    return self
-                        .packed
-                        .par_iter()
-                        .enumerate()
-                        .map(|(i, packed)| {
-                            (i, wordwise_xnor_similarity(&query_bits, packed, self.dim))
-                        })
-                        .reduce(|| (0, f64::NEG_INFINITY), max_by_sim);
+                    return Some(
+                        self.packed
+                            .par_iter()
+                            .enumerate()
+                            .map(|(i, packed)| {
+                                (i, wordwise_xnor_similarity(&query_bits, packed, self.dim))
+                            })
+                            .reduce(|| (0, f64::NEG_INFINITY), max_by_sim),
+                    );
                 }
                 for (i, packed) in self.packed.iter().enumerate() {
                     let sim = wordwise_xnor_similarity(&query_bits, packed, self.dim);
@@ -227,12 +226,13 @@ impl Codebook {
                 }
             }
         } else if self.weights.len() >= PARALLEL_THRESHOLD {
-            return self
-                .weights
-                .par_iter()
-                .enumerate()
-                .map(|(i, w)| (i, HDVector::cosine_similarity(query, w)))
-                .reduce(|| (0, f64::NEG_INFINITY), max_by_sim);
+            return Some(
+                self.weights
+                    .par_iter()
+                    .enumerate()
+                    .map(|(i, w)| (i, HDVector::cosine_similarity(query, w)))
+                    .reduce(|| (0, f64::NEG_INFINITY), max_by_sim),
+            );
         } else {
             for (i, w) in self.weights.iter().enumerate() {
                 let sim = HDVector::cosine_similarity(query, w);
@@ -243,7 +243,19 @@ impl Codebook {
             }
         }
 
-        (best_idx, best_sim)
+        Some((best_idx, best_sim))
+    }
+
+    /// Find `(best_index, best_similarity)` for `query` in this codebook.
+    ///
+    /// When `use_packed` is true and `query.is_binary()`, packs `query` once
+    /// and uses SIMD XNOR-popcount across all packed signatures.
+    ///
+    /// # Panics
+    /// Panics if `self.weights` is empty.
+    pub fn best_match(&self, query: &HDVector, use_packed: bool) -> (usize, f64) {
+        self.try_best_match(query, use_packed)
+            .expect("Codebook::best_match called on empty codebook")
     }
 }
 

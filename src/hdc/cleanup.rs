@@ -32,6 +32,8 @@ use crate::hdc::fhrr::FHRRVector;
 /// binary, falling back to cosine similarity for real-valued vectors.
 use crate::hdc::quantize::{wordwise_xnor_similarity_array64, PackedArray64};
 use crate::hdc::vector::{BinaryHDVector, HDVector};
+use crate::hdc::fhrr::FHRRVector;
+use crate::hdc::vsa_trait::VsaVector;
 use crate::vsa::Codebook;
 use rayon::prelude::*;
 
@@ -73,25 +75,33 @@ impl CleanupMemory {
         }
     }
 
+    /// Non-panicking variant of [`CleanupMemory::cleanup`].
+    ///
+    /// Returns `None` if the codebook is empty.
+    pub fn try_cleanup(&self, query: &HDVector) -> Option<CleanupResult> {
+        let (best_idx, best_sim) = self.codebook.try_best_match(query, self.use_packed)?;
+        Some(CleanupResult {
+            index: best_idx,
+            similarity: best_sim,
+            prototype: self.codebook.weights[best_idx].clone(),
+        })
+    }
+
     /// Find the closest prototype to `query`.
     ///
     /// Uses packed XNOR-popcount similarity when the codebook supports it,
     /// otherwise falls back to cosine similarity.
     ///
     /// # Panics
-    /// Panics if the codebook is empty. Check [`CleanupMemory::is_empty`] first.
+    /// Panics if the codebook is empty. Check [`CleanupMemory::is_empty`] first,
+    /// or use [`CleanupMemory::try_cleanup`].
     pub fn cleanup(&self, query: &HDVector) -> CleanupResult {
         assert!(
             !self.codebook.weights.is_empty(),
             "CleanupMemory::cleanup called on empty codebook (vocab_size = 0)"
         );
-        let (best_idx, best_sim) = self.codebook.best_match(query, self.use_packed);
-
-        CleanupResult {
-            index: best_idx,
-            similarity: best_sim,
-            prototype: self.codebook.weights[best_idx].clone(),
-        }
+        self.try_cleanup(query)
+            .expect("codebook is non-empty")
     }
 
     /// Clean up multiple queries in a single call.
@@ -172,14 +182,48 @@ impl BinaryCleanupMemory {
         BinaryCleanupMemory { prototypes }
     }
 
-    /// Find the closest binary prototype to `query`.
-    pub fn cleanup(&self, query: &BinaryHDVector) -> (usize, f64, BinaryHDVector) {
-        let (best_idx, best_sim) = crate::search::best_by(self.prototypes.len(), |i| {
-            query.hamming_similarity(&self.prototypes[i])
-        })
-        .unwrap_or((0, f64::NEG_INFINITY));
+    /// Non-panicking variant of [`BinaryCleanupMemory::cleanup`].
+    pub fn try_cleanup(&self, query: &BinaryHDVector) -> Option<(usize, f64, BinaryHDVector)> {
+        if self.prototypes.is_empty() {
+            return None;
+        }
+        let mut best_idx = 0;
+        let mut best_sim = f64::NEG_INFINITY;
 
-        (best_idx, best_sim, self.prototypes[best_idx].clone())
+        for (i, p) in self.prototypes.iter().enumerate() {
+            let sim = query.bipolar_similarity(p);
+            if sim > best_sim {
+                best_sim = sim;
+                best_idx = i;
+            }
+        }
+
+        Some((best_idx, best_sim, self.prototypes[best_idx].clone()))
+    }
+
+    /// Find the closest binary prototype to `query`.
+    ///
+    /// Returns `(index, bipolar_similarity, prototype)` where similarity is in
+    /// `[-1, 1]` (matching `CleanupMemory`'s convention).
+    ///
+    /// # Panics
+    /// Panics if `prototypes` is empty. Check [`BinaryCleanupMemory::is_empty`] first,
+    /// or use [`BinaryCleanupMemory::try_cleanup`].
+    pub fn cleanup(&self, query: &BinaryHDVector) -> (usize, f64, BinaryHDVector) {
+        assert!(
+            !self.prototypes.is_empty(),
+            "BinaryCleanupMemory::cleanup called on empty prototype list"
+        );
+        self.try_cleanup(query).expect("prototypes is non-empty")
+    }
+
+    /// Clean up multiple binary queries in a single call (parallelized via `rayon` for batches ≥ 16).
+    pub fn batch_cleanup(&self, queries: &[BinaryHDVector]) -> Vec<(usize, f64, BinaryHDVector)> {
+        if queries.len() >= 16 {
+            queries.par_iter().map(|q| self.cleanup(q)).collect()
+        } else {
+            queries.iter().map(|q| self.cleanup(q)).collect()
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -205,14 +249,45 @@ impl FhrrCleanupMemory {
         FhrrCleanupMemory { prototypes }
     }
 
-    /// Find the closest phase prototype to `query`.
-    pub fn cleanup(&self, query: &FHRRVector) -> (usize, f64, FHRRVector) {
-        let (best_idx, best_sim) = crate::search::best_by(self.prototypes.len(), |i| {
-            FHRRVector::cosine_similarity(query, &self.prototypes[i])
-        })
-        .unwrap_or((0, f64::NEG_INFINITY));
+    /// Non-panicking variant of [`FhrrCleanupMemory::cleanup`].
+    pub fn try_cleanup(&self, query: &FHRRVector) -> Option<(usize, f64, FHRRVector)> {
+        if self.prototypes.is_empty() {
+            return None;
+        }
+        let mut best_idx = 0;
+        let mut best_sim = f64::NEG_INFINITY;
 
-        (best_idx, best_sim, self.prototypes[best_idx].clone())
+        for (i, p) in self.prototypes.iter().enumerate() {
+            let sim = FHRRVector::cosine_similarity(query, p);
+            if sim > best_sim {
+                best_sim = sim;
+                best_idx = i;
+            }
+        }
+
+        Some((best_idx, best_sim, self.prototypes[best_idx].clone()))
+    }
+
+    /// Find the closest phase prototype to `query`.
+    ///
+    /// # Panics
+    /// Panics if `prototypes` is empty. Check [`FhrrCleanupMemory::is_empty`] first,
+    /// or use [`FhrrCleanupMemory::try_cleanup`].
+    pub fn cleanup(&self, query: &FHRRVector) -> (usize, f64, FHRRVector) {
+        assert!(
+            !self.prototypes.is_empty(),
+            "FhrrCleanupMemory::cleanup called on empty prototype list"
+        );
+        self.try_cleanup(query).expect("prototypes is non-empty")
+    }
+
+    /// Clean up multiple FHRR queries in a single call (parallelized via `rayon` for batches ≥ 16).
+    pub fn batch_cleanup(&self, queries: &[FHRRVector]) -> Vec<(usize, f64, FHRRVector)> {
+        if queries.len() >= 16 {
+            queries.par_iter().map(|q| self.cleanup(q)).collect()
+        } else {
+            queries.iter().map(|q| self.cleanup(q)).collect()
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -221,6 +296,98 @@ impl FhrrCleanupMemory {
 
     pub fn is_empty(&self) -> bool {
         self.prototypes.is_empty()
+    }
+}
+
+/// Generic labeled associative cleanup memory over any [`VsaVector`] architecture.
+///
+/// Associates arbitrary labels `L` (e.g. `String`, `usize`, enums) with prototype
+/// hypervectors of type `V` (`HDVector`, `BinaryHDVector`, `FHRRVector`, `GHRRVector`)
+/// and performs non-panicking nearest-neighbor recall and top-k retrieval.
+#[derive(Clone, Debug)]
+pub struct LabeledCleanupMemory<V, L = String> {
+    entries: Vec<(L, V)>,
+}
+
+impl<V, L> Default for LabeledCleanupMemory<V, L> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<V, L> LabeledCleanupMemory<V, L> {
+    /// Create an empty labeled cleanup memory.
+    pub fn new() -> Self {
+        Self { entries: Vec::new() }
+    }
+
+    /// Number of stored prototypes.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` if no prototypes are registered.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Remove all registered prototypes.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+impl<V: VsaVector, L> LabeledCleanupMemory<V, L> {
+    /// Register a labeled prototype hypervector.
+    pub fn insert(&mut self, label: L, vector: V) {
+        self.entries.push((label, vector));
+    }
+
+    /// Find the closest prototype to `query`, returning `(&label, similarity)`,
+    /// or `None` if the memory is empty.
+    pub fn cleanup(&self, query: &V) -> Option<(&L, f64)> {
+        let mut best: Option<(&L, f64)> = None;
+        for (label, proto) in &self.entries {
+            let sim = query.cosine_similarity(proto);
+            if best.is_none_or(|(_, s)| sim > s) {
+                best = Some((label, sim));
+            }
+        }
+        best
+    }
+
+    /// Return up to `k` closest prototypes to `query` sorted by descending similarity.
+    pub fn top_k(&self, query: &V, k: usize) -> Vec<(&L, f64)> {
+        if k == 0 || self.entries.is_empty() {
+            return Vec::new();
+        }
+        let mut scored: Vec<(&L, f64)> = self
+            .entries
+            .iter()
+            .map(|(label, proto)| (label, query.cosine_similarity(proto)))
+            .collect();
+        let cmp_desc = |a: &(&L, f64), b: &(&L, f64)| {
+            b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
+        };
+        if k < scored.len() {
+            scored.select_nth_unstable_by(k - 1, cmp_desc);
+            scored.truncate(k);
+        }
+        scored.sort_by(cmp_desc);
+        scored
+    }
+}
+
+impl<V: VsaVector + Sync, L: Sync> LabeledCleanupMemory<V, L> {
+    /// Parallel nearest-neighbor recall via `rayon` when `entries.len() >= 256`.
+    pub fn par_cleanup(&self, query: &V) -> Option<(&L, f64)> {
+        if self.entries.len() < 256 {
+            return self.cleanup(query);
+        }
+        self.entries
+            .par_iter()
+            .map(|(label, proto)| (label, query.cosine_similarity(proto)))
+            .reduce_with(|a, b| if a.1 >= b.1 { a } else { b })
     }
 }
 
@@ -299,5 +466,74 @@ mod tests {
         let memory = CleanupMemory::new(codebook);
         assert!(memory.is_empty());
         assert_eq!(memory.len(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "empty codebook")]
+    fn test_cleanup_memory_empty_panics() {
+        let codebook = Codebook::new(0, 64);
+        let memory = CleanupMemory::new(codebook);
+        let q = HDVector::random(64);
+        memory.cleanup(&q);
+    }
+
+    #[test]
+    #[should_panic(expected = "empty prototype list")]
+    fn test_binary_cleanup_memory_empty_panics() {
+        let memory = BinaryCleanupMemory::new(vec![]);
+        let q = BinaryHDVector::random(64);
+        memory.cleanup(&q);
+    }
+
+    #[test]
+    #[should_panic(expected = "empty prototype list")]
+    fn test_fhrr_cleanup_memory_empty_panics() {
+        let memory = FhrrCleanupMemory::new(vec![]);
+        let q = FHRRVector::random(64);
+        memory.cleanup(&q);
+    }
+
+    #[test]
+    fn test_try_cleanup_non_panicking() {
+        let map_empty = CleanupMemory::new(Codebook::new(0, 64));
+        assert!(map_empty.try_cleanup(&HDVector::random(64)).is_none());
+
+        let bsc_empty = BinaryCleanupMemory::new(vec![]);
+        assert!(bsc_empty.try_cleanup(&BinaryHDVector::random(64)).is_none());
+
+        let fhrr_empty = FhrrCleanupMemory::new(vec![]);
+        assert!(fhrr_empty.try_cleanup(&FHRRVector::random(64)).is_none());
+    }
+
+    #[test]
+    fn test_labeled_cleanup_memory_all_architectures() {
+        use crate::hdc::ghrr::GHRRVector;
+
+        let mut map_mem: LabeledCleanupMemory<HDVector, &str> = LabeledCleanupMemory::new();
+        assert!(map_mem.cleanup(&HDVector::random(128)).is_none());
+        let a = HDVector::random(128);
+        let b = HDVector::random(128);
+        map_mem.insert("alpha", a.clone());
+        map_mem.insert("beta", b.clone());
+        let (lbl, sim) = map_mem.cleanup(&a).unwrap();
+        assert_eq!(*lbl, "alpha");
+        assert!(sim > 0.99);
+        assert_eq!(map_mem.top_k(&a, 2).len(), 2);
+
+        let mut bsc_mem: LabeledCleanupMemory<BinaryHDVector, usize> = LabeledCleanupMemory::new();
+        let ba = BinaryHDVector::random(128);
+        bsc_mem.insert(10, ba.clone());
+        bsc_mem.insert(20, BinaryHDVector::random(128));
+        assert_eq!(*bsc_mem.cleanup(&ba).unwrap().0, 10);
+
+        let mut fhrr_mem: LabeledCleanupMemory<FHRRVector, &str> = LabeledCleanupMemory::new();
+        let fa = FHRRVector::random(128);
+        fhrr_mem.insert("phase_a", fa.clone());
+        assert_eq!(*fhrr_mem.cleanup(&fa).unwrap().0, "phase_a");
+
+        let mut ghrr_mem: LabeledCleanupMemory<GHRRVector, &str> = LabeledCleanupMemory::new();
+        let ga = GHRRVector::random(64);
+        ghrr_mem.insert("unitary_a", ga.clone());
+        assert_eq!(*ghrr_mem.cleanup(&ga).unwrap().0, "unitary_a");
     }
 }

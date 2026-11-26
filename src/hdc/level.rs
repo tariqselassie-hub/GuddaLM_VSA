@@ -121,6 +121,12 @@ impl ScalarEncoder {
         BinaryHDVector::from_bipolar(&self.encode(value))
     }
 
+    /// Encode a scalar value into any supported VSA vector type (`HDVector`,
+    /// `BinaryHDVector`, or `FHRRVector`).
+    pub fn encode_as<V: ScalarEncodeTarget>(&self, value: f64) -> V {
+        V::encode_scalar(self, value)
+    }
+
     /// Continuous fractional power encoding for FHRR complex vectors.
     ///
     /// Preserves exact continuous translational symmetry: $\theta_k = x \cdot \theta_{0, k}$.
@@ -197,6 +203,30 @@ impl ScalarEncoder {
     }
 }
 
+/// Target VSA vector types supported by [`ScalarEncoder::encode_as`].
+pub trait ScalarEncodeTarget: Sized {
+    /// Encode `value` using `encoder` into `Self`.
+    fn encode_scalar(encoder: &ScalarEncoder, value: f64) -> Self;
+}
+
+impl ScalarEncodeTarget for HDVector {
+    fn encode_scalar(encoder: &ScalarEncoder, value: f64) -> Self {
+        encoder.encode(value)
+    }
+}
+
+impl ScalarEncodeTarget for BinaryHDVector {
+    fn encode_scalar(encoder: &ScalarEncoder, value: f64) -> Self {
+        encoder.encode_binary(value)
+    }
+}
+
+impl ScalarEncodeTarget for FHRRVector {
+    fn encode_scalar(encoder: &ScalarEncoder, value: f64) -> Self {
+        encoder.encode_fractional(value)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +281,16 @@ mod tests {
             sim_1_2 > sim_1_9,
             "fractional encoding must preserve proximity: {sim_1_2} > {sim_1_9}"
         );
+    }
+
+    #[test]
+    fn test_scalar_encode_as_generic() {
+        let encoder = ScalarEncoder::new(0.0, 100.0, 256, 32);
+        let v_map: HDVector = encoder.encode_as(25.0);
+        let v_bsc: BinaryHDVector = encoder.encode_as(25.0);
+        let v_fhrr: FHRRVector = encoder.encode_as(25.0);
+        assert_eq!(v_map.dim(), 256);
+        assert_eq!(v_bsc.dim(), 256);
+        assert_eq!(v_fhrr.dim(), 256);
     }
 }

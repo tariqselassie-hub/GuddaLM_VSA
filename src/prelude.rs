@@ -40,7 +40,7 @@ pub use crate::hdc::vsa_trait::{IndexVector, VsaVector, VsaVectorRaw};
 
 // Associative symbol & item memories
 pub use crate::hdc::cleanup::{
-    BinaryCleanupMemory, CleanupMemory, CleanupResult, FhrrCleanupMemory,
+    BinaryCleanupMemory, CleanupMemory, CleanupResult, FhrrCleanupMemory, LabeledCleanupMemory,
 };
 pub use crate::hdc::item_memory::{DeterministicSymbol, ItemMemory};
 pub use crate::vsa::{Codebook, VsaEngine};
@@ -55,7 +55,7 @@ pub use crate::hdc::resonator::{
 };
 
 // Continuous & spatial encoders
-pub use crate::hdc::level::ScalarEncoder;
+pub use crate::hdc::level::{ScalarEncodeTarget, ScalarEncoder};
 pub use crate::hdc::rff::ContinuousSpaceEncoder;
 
 // Algebraic primitives

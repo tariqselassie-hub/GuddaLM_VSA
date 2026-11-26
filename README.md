@@ -103,7 +103,7 @@ cargo run --example 07_dual_cleanup_alert_gate
 # Check code
 cargo check --all-targets
 
-# Run the test suite (180+ tests)
+# Run the test suite (200+ tests)
 cargo test
 
 # Build documentation

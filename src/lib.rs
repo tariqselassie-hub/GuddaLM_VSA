@@ -38,7 +38,7 @@ pub mod primitives_shim {
 }
 
 pub use hdc::item_memory::{DeterministicSymbol, ItemMemory};
-pub use hdc::level::ScalarEncoder;
+pub use hdc::level::{ScalarEncodeTarget, ScalarEncoder};
 
 pub use dimensions::{
     BSC_DEFAULT_DIM, DNVS_DEFAULT_DIM, FHRR_DEFAULT_DIM, MAP_DEFAULT_DIM, MAP_HIGH_CAPACITY_DIM,
@@ -63,6 +63,9 @@ pub use hdc::resonator::{
 };
 pub use hdc::rff::ContinuousSpaceEncoder;
 pub use hdc::sdm::{optimal_snr_hamming_radius, sdm_read_bipolar, sdm_snr_threshold_bipolar};
+pub use hdc::cleanup::{
+    BinaryCleanupMemory, CleanupMemory, FhrrCleanupMemory, LabeledCleanupMemory,
+};
 pub use hdc::sequence::SequenceLearner;
 pub use hdc::stream::HDStreamBuffer;
 #[cfg(feature = "candle")]
