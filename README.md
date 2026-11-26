@@ -87,6 +87,9 @@ cargo run --example 04_sequence_and_text_ngrams
 # 5. Sensor telemetry regime classification and cleanup (MAP & BSC)
 cargo run --example 05_sensor_state_cleanup
 cargo run --example 05_sensor_state_cleanup_bsc
+
+# 6. Sliding-window temporal trajectory classification
+cargo run --example 06_sliding_window_sensor_cleanup
 ```
 
 ---
